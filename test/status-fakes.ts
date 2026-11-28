@@ -155,6 +155,8 @@ export function setup(
 		mergeBase?: number;
 		/** Each login's permission on the repository, or the status GitHub refuses it with; by default `maintainer` is an admin. */
 		permissions?: Record<string, string | number>;
+		/** A real repository answering commit, tree, blob, and comparison requests first. */
+		git?: (url: URL, init?: RequestInit) => Response | undefined;
 	} = {},
 ) {
 	const queries: Record<string, unknown>[] = [];
@@ -175,6 +177,12 @@ export function setup(
 		warn: (message) => options.warnings?.push(message),
 		fetch: async (url, init) => {
 			const path = new URL(String(url));
+			const routed = options.git?.(path, init);
+			if (routed) return routed;
+			// Without a repository, every commit is an ordinary one, merging nothing.
+			const read = /^\/repos\/example\/project\/git\/commits\/(\w+)$/.exec(path.pathname);
+			if (read)
+				return Response.json({ sha: read[1], tree: { sha: "0".repeat(40) }, parents: [{ sha: MERGE_BASE }] });
 			if (path.pathname === "/repos/fork/project/activity") {
 				activityRequests.push(`${path.pathname}${path.search}`);
 				const page = activityPages.shift();
@@ -274,6 +282,49 @@ export function setup(
 				}));
 				const contexts = { pageInfo: { hasNextPage: false, endCursor: null }, nodes };
 				return Response.json({ data: { repository: { object: { statusCheckRollup: { contexts } } } } });
+			}
+			if (request.query.includes("query ReviewTiers(")) {
+				// The statuses named, in the order given, each set a minute after the one before; by default the head's.
+				const pull = last?.data.repository.pullRequest;
+				const head = String(pull?.headRefOid ?? "");
+				const recorded = recordedRisk(String(pull?.body ?? ""));
+				const named =
+					options.statuses ??
+					({
+						[head]: reviewStatus(
+							"SUCCESS",
+							recorded === null || "malformed" in recorded
+								? "Risk low: passed"
+								: attestation(recorded, "passed"),
+							head,
+						),
+					} as Record<string, Node | null>);
+				const nodes = Object.entries(named).flatMap(([oid, status], i) =>
+					status == null
+						? []
+						: [
+								{
+									commit: {
+										oid,
+										status: {
+											context: {
+												...status,
+												createdAt: `2026-10-16T00:${String(i).padStart(2, "0")}:00Z`,
+											},
+										},
+									},
+								},
+							],
+				);
+				return Response.json({
+					data: {
+						repository: {
+							pullRequest: {
+								commits: { pageInfo: { hasPreviousPage: false, startCursor: null }, nodes },
+							},
+						},
+					},
+				});
 			}
 			if (request.query.includes("query ReviewStatus(")) {
 				const sha = String(request.variables.sha);
