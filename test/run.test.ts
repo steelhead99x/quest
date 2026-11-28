@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 
 import { expect, test, vi } from "vitest";
 
-import { isSshfsLock, tryLock } from "../src/cli/file-lock";
+import { tryLock } from "../src/cli/file-lock";
 import { main } from "../src/cli/main";
 import { REFERENCE_LINE } from "../src/core";
 import { type RunOptions, manifestProblems, nativeOs, run } from "../src/cli/run";
@@ -786,18 +786,6 @@ test("a file lock refuses while its holder lives, and frees once the holder is k
 	expect(tryLock(file)).toBeNull();
 	lock!.release();
 	tryLock(file)!.release();
-});
-
-test("identifies SSHFS by the mount holding the open report claim", () => {
-	const mounts = [
-		"12 10 0:7 / /remote rw - fuse.sshfs user@host:/ rw",
-		"13 12 8:1 / /remote/local rw - ext4 /dev/sda1 rw",
-		"14 10 0:8 / /other rw - fuse sshfs#user@host:/ rw",
-	].join("\n");
-	expect(isSshfsLock("pos:\t0\nmnt_id:\t12\nino:\t1\n", mounts)).toBe(true);
-	expect(isSshfsLock("mnt_id:\t13\n", mounts)).toBe(false);
-	expect(isSshfsLock("mnt_id:\t14\n", mounts)).toBe(true);
-	expect(() => isSshfsLock("mnt_id:\t15\n", mounts)).toThrow("cannot identify the mount");
 });
 
 test.runIf(posix)("a run refuses a report path another process claims, until that process is gone", async () => {

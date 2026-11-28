@@ -2,7 +2,7 @@
 // exited, so a killed holder leaves no claim behind to judge stale. Node has no file lock, so Bun's FFI calls the
 // system's own: flock(2) from libc on Linux and macOS, and on Windows a CreateFileW handle that shares nothing.
 import { FFIType, dlopen, ptr, read } from "bun:ffi";
-import { closeSync, openSync, readFileSync } from "node:fs";
+import { closeSync, openSync, statfsSync } from "node:fs";
 
 /** A held lock, and the descriptor a child process may inherit to keep holding it, or null where none is needed. */
 export interface FileLock {
@@ -40,18 +40,14 @@ function flock(library: string, errno: string, wouldBlock: number): Locker {
 	});
 	const LOCK_EX = 2;
 	const LOCK_NB = 4;
+	const FUSE_SUPER_MAGIC = 0x65735546;
 	return (path) => {
 		const fd = openSync(path, "a");
 		let code: number;
 		try {
-			if (process.platform === "linux") {
-				const info = readFileSync(`/proc/self/fdinfo/${fd}`, "utf8");
-				const mounts = readFileSync("/proc/self/mountinfo", "utf8");
-				if (isSshfsLock(info, mounts))
-					throw new Error(
-						`cannot lock ${path}: SSHFS locks are local to each mount; run report tasks from a local checkout`,
-					);
-			}
+			// Inspect the opened inode. An SSHFS mount can use any FUSE subtype and its locks are local to the mount.
+			if (process.platform === "linux" && statfsSync(`/proc/self/fd/${fd}`).type === FUSE_SUPER_MAGIC)
+				throw new Error(`cannot lock ${path}: FUSE report claims are unsupported; use a non-FUSE checkout`);
 			if (symbols.flock(fd, LOCK_EX | LOCK_NB) === 0) return { fd, release: () => closeSync(fd) };
 			code = read.i32(symbols[errno]!()!, 0);
 		} catch (error) {
@@ -62,16 +58,6 @@ function flock(library: string, errno: string, wouldBlock: number): Locker {
 		if (code === wouldBlock) return null;
 		throw new Error(`cannot lock ${path}: flock failed with errno ${code}`);
 	};
-}
-
-/** Linux reports the actual open file's mount ID, including symlinks and bind mounts. */
-export function isSshfsLock(fdInfo: string, mounts: string): boolean {
-	const mountId = /^mnt_id:\s*(\d+)$/m.exec(fdInfo)?.[1];
-	const mount = mounts.split("\n").find((line) => line.startsWith(`${mountId} `));
-	const fields = mount?.split(" - ")[1]?.split(" ");
-	if (fields === undefined) throw new Error("cannot identify the mount holding the report claim");
-	const [type, source] = fields;
-	return type === "fuse.sshfs" || (type === "fuse" && source?.startsWith("sshfs#") === true);
 }
 
 /**

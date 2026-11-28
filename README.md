@@ -1665,7 +1665,8 @@ the same file, compared without case, only when one runs after the other.
 and `<dir>/<task>/metrics.json` for upload; `<dir>` must not exist yet.
 If an earlier run or its task gate still holds a claim on a report path, a
 retry that declares that path fails before starting tasks. On Linux, a run
-refuses report claims stored on SSHFS because each mount locks independently.
+refuses report claims stored on FUSE filesystems, where mounts such as SSHFS
+can lock independently.
 
 `--query` prints the picked tasks and runs nothing, so a CI runner can plan
 its legs before installing a toolchain. Its JSON is one entry per task and
