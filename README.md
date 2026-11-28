@@ -618,8 +618,8 @@ comes last, and a missing value prints as `-`:
 | --- | --- |
 | `url`, `state`, `draft`, `head` | The PR URL; `open`, `closed`, or `merged`; `true` or `false`; the head SHA. |
 | `mergeable`, `merge-state`, `review-decision` | GitHub's values, lowercased. |
-| `review-record` | Whether the review that counts still covers the head, and the head it reviewed: `current` when it is the head, `diff-identical` when `git diff <base>...<head>` prints the same as for it, or when the head only merged the base since, each merge the clean merge of its parents with quest link-list conflicts resolved as `quest resolve` does (as `quest` reads GitHub; Kixel Quest's read counts only a matching diff until it adopts this check), `stale` otherwise, or `unknown` when the forge cannot compare them, such as a diff too large; then `local-review`, or `no-local-review` for a low head no local reviewer ran on, or an older run from before every tier ran one. The review that counts is the newest passing run [`quest review` posted](#review-locally) to Kixel Quest from someone who can push to the repository, read through Kixel Quest; a run with findings open counts for none. `-` when none counts. Read from GitHub, as with `QUEST_FORGE=github`, it is only a PR body's `## Review` record an earlier `quest review` wrote, with a warning saying so, counted only where a writer's passing `quest review` commit status on the head it names attests it, and `stale`, with a warning, once `RISK.md` at the base's tip is not the file the record names. Without a record that covers the head, as on a fork PR Kixel Quest does not serve, the `quest review` statuses count as the land gate counts them: the newest a writer set on a commit whose diff is the head's decides, counting when it passed against the base's `RISK.md`, `current` on the head and `diff-identical` on an earlier commit. |
-| `risk` | The counted review's [risk tier](#risk-tiers), `low`, `medium`, or `high`; the same state as `review-record`; the tier its classifier set; and the reason. `-` when none counts, and `- malformed -` with why when a body record's risk lines do not parse. |
+| `review-record` | Whether the review that counts still covers the head, and the head it reviewed: `current` when it is the head, `diff-identical` when `git diff <base>...<head>` prints the same as for it, or when the head only merged the base since, each merge the clean merge of its parents with quest link-list conflicts resolved as `quest resolve` does (as `quest` reads GitHub; Kixel Quest's read counts only a matching diff until it adopts this check), `stale` otherwise, or `unknown` when the forge cannot compare them, such as a diff too large; then `local-review`, or `no-local-review` for an older run from before every tier ran a local reviewer. The review that counts is the newest passing run [`quest review` posted](#review-locally) to Kixel Quest from someone who can push to the repository, read through Kixel Quest; a run with findings open counts for none. `-` when none counts. Read from GitHub, as with `QUEST_FORGE=github`, it is the newest passing `quest review` commit status a user who can push set on a commit of the PR whose diff from the base is the head's, or that the head only cleanly merged the base since, the walk the land gate reads, so no edit of the PR body drops it: `current` when the status is on the head, `diff-identical` on another such commit, `stale` when only an older diff passed, and `unknown` when GitHub cannot compare the diffs. A later failing status on the head's diff, a non-writer's status, one bound to another base, or one on a commit a force-push dropped from the PR counts for none, each with a warning saying why when the walk reaches it, and the record is `stale`, with a warning, once `RISK.md` at the base's tip is not the file the status names. |
+| `risk` | The counted review's [risk tier](#risk-tiers), `low`, `medium`, or `high`; the same state as `review-record`; the tier its classifier set; and the reason. `-` when none counts. Read from GitHub, the status carries the final tier after any reviewer raised it and its class, and not the classifier's own tier or its reason, which print `-`. |
 | `class` | The class, built in or from the base's `RISK.md` `## Automatic` list, the counted review's classifier found the change in, or `-`. |
 | `auto-merge` | Method, who enabled it, when, and the head it was enabled on. |
 | `merge-queue` | Queue state, position, and when it was enqueued. |
@@ -1395,7 +1395,10 @@ Other platforms use the host-wide 1-minute load average.
 On Linux, available memory includes reclaimable host and cgroup file cache and is bounded
 by the remaining budget of each enclosing memory cgroup and of the user manager's
 `background.slice`, which gated commands run in, so a slice at its `memory.high` or
-`memory.max` queues the next command, and a slice's cap below RAM sizes the budget. Load and memory count
+`memory.max` queues the next command, and a slice's cap below RAM sizes the budget.
+The slice has no cgroup until a command first runs in it, as after login; the
+gate then reads its cap from `systemctl --user show`, so the first build is
+bounded too, and fails on an answer it cannot read. Load and memory count
 work from every session and user. Windows reports no load average and macOS
 counts reclaimable cache as used memory, so those signals are skipped there.
 
@@ -1654,7 +1657,10 @@ use `quest run` also needs `QUEST_DEV_SHELL_ID`, which `mkFlake`'s shell sets. A
 nested `nix shell` keeps both variables, so a task runs with its tools while
 the outer shell's identity still matches. Each task gets `QUEST_TIER`, `QUEST_BASE` (the merge base, unless
 `--all`), and its `environment`, exported inside the dev shell, and every line
-it prints is prefixed with its name.
+it prints is prefixed with its name. When `MBX_CARGO_SHIM_DIR` is set, as
+[Quest's setup-nix action](#shared-github-actions) sets it, `nix develop`
+runs the task with that directory back in front of the shell's tools, so
+mbx's Cargo shim, not the shell's Cargo, builds.
 
 A failed task skips the tasks that run after it, while independent ones finish;
 `--fail-fast` stops them too. A task that passes must write each `junit` and
@@ -1771,6 +1777,39 @@ the task ran, so the cache is trusted only as far as the user account that
 holds it, and `quest run` refuses a directory another user owns or can write.
 A host's merge queue keeps its passes under its runner's own user, and runs
 `--no-cache` when that user also runs code no one reviewed.
+
+### Shared GitHub Actions
+
+Linux tasks run on the repository's own hosts. For what those cannot run yet,
+Quest ships one action and two reusable workflows, which a repository calls at
+a release tag's commit, never a branch:
+
+- `.github/actions/setup-nix` installs Nix trusting the flake's `nixConfig`,
+  so `nix.kixel.quest` serves the dev shell, and with `mbx-remote` and its keys
+  puts [mbx](https://github.com/jdx/mr-boxington)'s Cargo shim on `PATH`
+  against that bucket, whose key every later step sees as `AWS_ACCESS_KEY_ID`
+  and `AWS_SECRET_ACCESS_KEY`. On Windows, where Nix does not run, it sets up
+  only mbx.
+- `.github/workflows/platform.yml` runs a tier's macOS and Windows tasks on
+  GitHub's runners, one job per operating system, with `quest` built from the
+  workflow's own commit, and uploads each job's `--report`, merged into one
+  `junit.xml` and `metrics.json` at the root as Kixel Quest reads them, as
+  `kixel-metrics-<os>-<arch>`. Without `base` it runs every task (`--all`).
+- `.github/workflows/npm-publish.yml` runs a publish script in the dev shell
+  on a GitHub-hosted runner with `id-token: write`, for npm's trusted
+  publishing, which accepts no other runner. npm checks the calling workflow's
+  file name.
+
+```yaml
+jobs:
+  platform:
+    uses: kixel-ai/quest/.github/workflows/platform.yml@<sha> # vX.Y.Z
+    with:
+      tier: nightly # or release-gate, with base: ${{ github.event.merge_group.base_sha }}
+```
+
+This repository's nightly `windows.yml` calls `platform.yml` for its own
+`quest.toml`.
 
 ## Share flake boilerplate with quest.lib.mkFlake
 
