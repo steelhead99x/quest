@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 
 import { expect, test, vi } from "vitest";
 
-import { tryLock } from "../src/cli/file-lock";
+import { isSshfsLock, tryLock } from "../src/cli/file-lock";
 import { main } from "../src/cli/main";
 import { REFERENCE_LINE } from "../src/core";
 import { type RunOptions, manifestProblems, nativeOs, run } from "../src/cli/run";
@@ -788,6 +788,18 @@ test("a file lock refuses while its holder lives, and frees once the holder is k
 	tryLock(file)!.release();
 });
 
+test("identifies SSHFS by the mount holding the open report claim", () => {
+	const mounts = [
+		"12 10 0:7 / /remote rw - fuse.sshfs user@host:/ rw",
+		"13 12 8:1 / /remote/local rw - ext4 /dev/sda1 rw",
+		"14 10 0:8 / /other rw - fuse sshfs#user@host:/ rw",
+	].join("\n");
+	expect(isSshfsLock("pos:\t0\nmnt_id:\t12\nino:\t1\n", mounts)).toBe(true);
+	expect(isSshfsLock("mnt_id:\t13\n", mounts)).toBe(false);
+	expect(isSshfsLock("mnt_id:\t14\n", mounts)).toBe(true);
+	expect(() => isSshfsLock("mnt_id:\t15\n", mounts)).toThrow("cannot identify the mount");
+});
+
 test.runIf(posix)("a run refuses a report path another process claims, until that process is gone", async () => {
 	const dir = repository({ "quest.toml": task("unit", "echo ok > Unit.xml", 'junit = "Unit.xml"') });
 	const claims = join(dir, ".git", "quest-run-reports");
@@ -796,7 +808,7 @@ test.runIf(posix)("a run refuses a report path another process claims, until tha
 	const other = await holder(join(claims, createHash("sha256").update("unit.xml").digest("hex").slice(0, 32)));
 	const refused = join(tempDir(), "refused");
 	await expect(runIn(dir, { all: true, report: refused })).rejects.toThrow(
-		"another quest run in this checkout, or a task one started that still runs, is writing Unit.xml; wait for it " +
+		"another quest run in this checkout or its surviving task gate holds the report claim for Unit.xml; wait for it " +
 			"to finish, or stop the processes holding ",
 	);
 	// A refused run creates no --report directory, so the same one can be named again.
@@ -825,7 +837,7 @@ test.runIf(posix)("a task an earlier run started keeps its reports claimed after
 	);
 	// The task runs on in a process group of its own, as a force-stopped run leaves it.
 	await kill(launcher);
-	await expect(runIn(dir, { all: true }, { RUN: "b" })).rejects.toThrow("is writing unit.xml");
+	await expect(runIn(dir, { all: true }, { RUN: "b" })).rejects.toThrow("holds the report claim for unit.xml");
 	await writeFile(fifo, "");
 	expect(await readFile(fifo, "utf8")).toBe("done\n");
 	// The retry's task reads and writes a plain file instead, so it does not wait.

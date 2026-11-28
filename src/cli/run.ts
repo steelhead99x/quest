@@ -515,7 +515,7 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 	// else is touched; creating it is atomic, so two runs cannot share it.
 	const report = options.report === undefined ? null : resolve(options.report);
 	// Another run in this checkout would delete or overwrite the same report files mid-task, so its reports would
-	// pass for this run's; this run, and each task writing a report, holds that report's path until they end. It
+	// pass for this run's; this run and each report-writing task's gate hold that report's path until they end. It
 	// claims them before creating --report's directory, so a refused run leaves nothing behind.
 	const { locks, release } = holdReports(
 		top,
@@ -873,7 +873,7 @@ function holdReports(top: string, paths: string[]): { locks: Map<string, number>
 			const lock = tryLock(file);
 			if (lock === null)
 				throw new Error(
-					`another quest run in this checkout, or a task one started that still runs, is writing ` +
+					`another quest run in this checkout or its surviving task gate holds the report claim for ` +
 						`${paths.find((each) => each.toLowerCase() === path)}; wait for it to finish, or stop the ` +
 						`processes holding ${file} open`,
 				);

@@ -299,8 +299,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"and nix outside that dev shell or while the run uses the cache.\n\n" +
 				"A task that passes must write the junit and metrics files it declares, and metrics must hold a JSON " +
 				"object; --report copies them to <dir>/<task>/junit.xml and <dir>/<task>/metrics.json, where <dir> " +
-				"must not exist yet. A run executes only this host's tasks, and fails while another run in the checkout, " +
-				"or a task an earlier one started, writes a report path one of its tasks declares. A failed task " +
+				"must not exist yet. A run executes only this host's tasks. A report path stays claimed while the " +
+				"earlier run or its task gate holds it. On Linux, report claims on SSHFS are refused. A failed task " +
 				"skips the tasks after it, and with " +
 				"--fail-fast also stops every " +
 				"running task. Exits 1 when a task fails.\n\n" +

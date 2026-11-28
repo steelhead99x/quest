@@ -1663,6 +1663,9 @@ from an earlier run is deleted before the task starts, and two tasks may declare
 the same file, compared without case, only when one runs after the other.
 `quest.toml` must be a regular file, not a symlink. `--report <dir>` copies them to `<dir>/<task>/junit.xml`
 and `<dir>/<task>/metrics.json` for upload; `<dir>` must not exist yet.
+If an earlier run or its task gate still holds a claim on a report path, a
+retry that declares that path fails before starting tasks. On Linux, a run
+refuses report claims stored on SSHFS because each mount locks independently.
 
 `--query` prints the picked tasks and runs nothing, so a CI runner can plan
 its legs before installing a toolchain. Its JSON is one entry per task and
