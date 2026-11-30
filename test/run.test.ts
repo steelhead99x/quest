@@ -864,9 +864,6 @@ test.runIf(process.platform === "linux").each([false, true])(
 if [ "\${PROBE:-}" = first ]; then
   test ! -e "/proc/$$/fd/6"
   exec 6>/dev/null
-  children=
-  read -r children < "/proc/$$/task/$$/children" || :
-  test -z "$children"
   exec 7<>release
   trap 'echo draining > unit.xml; read -r _ <&7; exit 0' TERM
   echo original > unit.xml
@@ -905,6 +902,9 @@ fi
 			const scope = questScope(`/proc/${pid}/cgroup`);
 			unit = scope?.unit;
 			expect(unit).toMatch(/^quest-gate-/);
+			// The task must be able to wait for all its children without waiting for the keeper.
+			const parents = execFileSync("ps", ["-e", "-o", "ppid="], { encoding: "utf8" }).trim().split(/\s+/);
+			expect(parents).not.toContain(String(pid));
 			const gate = Number(execFileSync("ps", ["-o", "pid=", "--ppid", String(launch.pid)], { encoding: "utf8" }));
 			expect(gate).toBeGreaterThan(0);
 			await kill(launch);
