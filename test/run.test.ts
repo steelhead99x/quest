@@ -9,13 +9,13 @@ import { fileURLToPath } from "node:url";
 
 import { expect, test, vi } from "vitest";
 
-import { tryLock } from "../src/cli/file-lock";
+import { localLockOption, tryLock } from "../src/cli/file-lock";
 import { main } from "../src/cli/main";
 import { REFERENCE_LINE } from "../src/core";
 import { type RunOptions, manifestProblems, nativeOs, run } from "../src/cli/run";
 import { initRepository, tempDir } from "./fixture";
 
-// Report claims must work on filesystems without hard links, such as SMB and FUSE mounts, which refuse a link.
+// Report claims do not depend on the filesystem supporting hard links.
 vi.mock("node:fs", async (importOriginal) => ({
 	...(await importOriginal<typeof import("node:fs")>()),
 	linkSync: () => {
@@ -774,6 +774,17 @@ async function kill(child: ChildProcess): Promise<void> {
 	child.kill("SIGKILL");
 	await exited;
 }
+
+test("report locks detect a local-only option on the open file's mount", () => {
+	const info = "pos:\t0\nflags:\t0100002\nmnt_id:\t18\n";
+	const mount = (options: string) =>
+		`1 0 8:1 / / rw - ext4 /dev/test rw\n18 1 0:21 / /checkout\\040copy rw - nfs host:/export rw,${options}\n`;
+	for (const option of ["nobrl", "nolock", "local_lock=all", "local_lock=flock"])
+		expect(localLockOption(info, mount(option))).toBe(option);
+	for (const option of ["hard", "local_lock=none", "local_lock=posix"])
+		expect(localLockOption(info, mount(option))).toBeNull();
+	expect(() => localLockOption(info, mount("hard").replace("18 1", "19 1"))).toThrow("cannot identify the mount");
+});
 
 test("a file lock refuses while its holder lives, and frees once the holder is killed", async () => {
 	const file = join(tempDir(), "lock");
