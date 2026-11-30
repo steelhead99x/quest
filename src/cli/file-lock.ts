@@ -82,7 +82,11 @@ export function localLockOption(fdInfo: string, mounts: string): string | null {
 	const mount = mounts.split("\n").find((line) => line.startsWith(`${id} `));
 	const options = mount?.split(" - ", 2)[1]?.split(" ")[2]?.split(",");
 	if (!options) throw new Error("cannot identify the mount holding the report claim");
-	return options.find((option) => ["nobrl", "nolock", "local_lock=all", "local_lock=flock"].includes(option)) ?? null;
+	if (options.includes("nobrl")) return "nobrl";
+	// Linux reports the effective NFS lock mode alongside older mount flags.
+	const local = options.find((option) => option.startsWith("local_lock="));
+	if (local === undefined) return options.includes("nolock") ? "nolock" : null;
+	return local === "local_lock=all" || local === "local_lock=flock" ? local : null;
 }
 
 /**

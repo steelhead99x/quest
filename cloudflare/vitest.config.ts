@@ -23,7 +23,12 @@ export default defineConfig({
 						},
 					}),
 				],
-				test: { name: "worker", include: ["test/worker/*.test.ts"] },
+				test: {
+					name: "worker",
+					include: ["test/worker/*.test.ts"],
+					// Workerd startup and Durable Object RPCs can take several seconds on a busy runner.
+					testTimeout: 30_000,
+				},
 			},
 		],
 	},
