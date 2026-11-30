@@ -28,6 +28,7 @@ import { tryLock } from "./file-lock";
 import { git } from "./git";
 import { GROUP, cancelled, follow, interrupts, requested } from "./interrupt";
 import { programCommand, requireProgram } from "./program";
+import { REPORT_LOCK_COUNT } from "./report-locks";
 import {
 	type CargoCrate,
 	type CargoWorkspace,
@@ -664,12 +665,16 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 				const started = io.now();
 				const argv = programCommand(programs.quest, ["gate", ...command(task)], io.env);
 				io.stderr(`quest: ${unit.name} started\n`);
-				// The gate inherits its reports' locks, so a gate this run started, which outlives a killed run in a
-				// process group of its own, keeps a retry from taking its reports until it and its command end.
+				// The gate inherits these locks and hands a copy to its Linux scope after it starts.
 				const inherited = outputs.flatMap(({ path }) => locks.get(path.toLowerCase()) ?? []);
 				const child = spawn(argv.file, argv.args, {
 					cwd: top,
-					env: unit.crate === null ? env : { ...env, QUEST_CRATE: unit.crate.name },
+					env: {
+						...env,
+						...(unit.crate === null ? {} : { QUEST_CRATE: unit.crate.name }),
+						[REPORT_LOCK_COUNT]:
+							process.platform === "linux" && inherited.length ? String(inherited.length) : undefined,
+					},
 					stdio: ["ignore", "pipe", "pipe", ...inherited],
 					detached,
 					windowsVerbatimArguments: argv.windowsVerbatimArguments,
@@ -873,7 +878,7 @@ function holdReports(top: string, paths: string[]): { locks: Map<string, number>
 			const lock = tryLock(file);
 			if (lock === null)
 				throw new Error(
-					`another quest run in this checkout or its surviving task gate holds the report claim for ` +
+					`another quest run in this checkout or its surviving task gate or scope holds the report claim for ` +
 						`${paths.find((each) => each.toLowerCase() === path)}; wait for it to finish, or stop the ` +
 						`processes holding ${file} open`,
 				);

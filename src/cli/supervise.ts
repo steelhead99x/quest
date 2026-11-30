@@ -3,12 +3,32 @@
 // not ask another service manager to start it. Other hosts fail explicitly; only the gate settles
 // for a process group there (see `group` in gate.ts).
 import { type ChildProcessWithoutNullStreams, execFileSync, spawn } from "node:child_process";
-import { closeSync, existsSync, constants as fs, openSync, readdirSync, readFileSync, watch, writeSync } from "node:fs";
+import {
+	closeSync,
+	existsSync,
+	constants as fs,
+	openSync,
+	readdirSync,
+	readFileSync,
+	readSync,
+	watch,
+	writeSync,
+} from "node:fs";
 import { constants, hostname } from "node:os";
 // Cgroup paths are POSIX paths, also in the tests that parse them on Windows.
 import { join } from "node:path/posix";
 import type { Readable, Writable } from "node:stream";
+import { setTimeout as delay } from "node:timers/promises";
 import { type Cancellation, cancelled, follow, forwards, interrupts, received, requested } from "./interrupt";
+import {
+	REPORT_KEEPER,
+	REPORT_SOCKET,
+	closeReportLocks,
+	receiveReportLocks,
+	reportLockCount,
+	reportSockets,
+	sendReportLocks,
+} from "./report-locks";
 
 /** A process, identified so that a reused PID never looks like its predecessor. */
 export interface Owner {
@@ -75,6 +95,8 @@ export interface RunOptions {
 	slice?: string;
 	/** Reads the CPU microseconds a measured run's cgroup used; `cgroupUsage` when omitted. */
 	usage?(group: string): number | null;
+	/** Report locks the gate already holds, handed off only once the scope has started. */
+	reports?: number[];
 }
 
 export interface Scopes {
@@ -110,11 +132,15 @@ export const UNSUPPORTED =
  * The shell proves it runs in the scope's own v2 cgroup, then waits for the supervisor before it
  * executes the command. A supervisor that died never acknowledges, so the command never starts.
  */
-const handshake = (hold: boolean) =>
+const handshake = (hold: boolean, keeper: string[], reports: number) =>
 	"IFS=: read -r hierarchy controllers path </proc/self/cgroup || exit 125; " +
 	'[ "$hierarchy:$controllers" = 0: ] || exit 125; ' +
-	(hold ? HOLD : "") +
+	(hold && !keeper.length ? HOLD : "") +
 	'printf "%s\\n" "$path" >&3; ' +
+	(keeper.length
+		? `(exec ${keeper.map((_, index) => `"$${index + 1}"`).join(" ")} ${reports} </dev/null >&3 3>&- 4<&- 5<&-) & ` +
+			`exec 3>&- 6<&-; shift ${keeper.length}; `
+		: "") +
 	"read -r admitted <&4 || exit 125; " +
 	`exec 3>&- 4<&-${hold ? " 5<&-" : ""}; exec "$@"`;
 
@@ -237,6 +263,34 @@ export function members(group: string): number[] {
 	}
 }
 
+/** The scoped side of the handoff. The task and its descendants never see the lock descriptors. */
+export async function keepReportLocks(count: string): Promise<void> {
+	const scope = questScope();
+	if (!scope) throw new Error("the report lock keeper is outside its task scope");
+	// The gate signals the whole scope. Keep the locks while any descendant handles the signal.
+	for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => {});
+	const locks = receiveReportLocks(REPORT_SOCKET, reportLockCount(count));
+	try {
+		writeSync(1, "locked\n");
+		closeSync(1);
+		// The gate closes its end when the task exits, or the kernel closes it when the gate dies.
+		// Hold this cgroup for the gate's CPU reading without polling while the command runs.
+		const eof = Buffer.alloc(1);
+		while (true) {
+			try {
+				if (readSync(REPORT_SOCKET, eof, 0, 1, null) === 0) break;
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code !== "EINTR") throw error;
+			}
+		}
+		// The gate normally empties this scope. When it is gone, wait out every possible report writer.
+		while (members(scope.group).some((pid) => pid !== process.pid)) await delay(250);
+	} finally {
+		closeSync(REPORT_SOCKET);
+		closeReportLocks(locks);
+	}
+}
+
 /** The scope's cgroup directory, or undefined once systemd no longer knows the unit. */
 export function scopeGroup(unit: string): string | undefined {
 	const group = execFileSync("systemctl", ["--user", "show", "--property=ControlGroup", "--value", unit], {
@@ -321,6 +375,10 @@ function scoped(unit: string, cwd: string, command: string[], options: RunOption
 	// Once the enclosing owner kills everything it holds, systemd kills this scope too.
 	const enclosing = options.within === undefined ? questScope()?.unit : options.within;
 	const bound = enclosing ? [`--property=BindsTo=${enclosing}`, "--property=KillSignal=SIGKILL"] : [];
+	const entry = process.argv[1];
+	const keeper = options.reports?.length
+		? [process.execPath, ...(entry.startsWith("/$bunfs/") ? [] : ["--no-env-file", entry]), REPORT_KEEPER]
+		: [];
 	return contain(
 		[
 			"systemd-run",
@@ -335,8 +393,9 @@ function scoped(unit: string, cwd: string, command: string[], options: RunOption
 			"--",
 			"/bin/sh",
 			"-c",
-			handshake(measure),
+			handshake(measure, keeper, options.reports?.length ?? 0),
 			"quest-worktree",
+			...keeper,
 		],
 		(path) => path.endsWith(`/${unit}`),
 		{
@@ -412,14 +471,38 @@ function contain(
 	options: RunOptions,
 ): Promise<Measured> {
 	return new Promise((resolve, reject) => {
+		const sockets = options.reports?.length ? reportSockets() : undefined;
 		const own = options.cancel ? undefined : interrupts();
 		const cancel = options.cancel ?? own!;
 		const pipe = options.spawned ? "pipe" : "inherit";
-		const child = spawn(launch[0], [...launch.slice(1), ...command], {
-			cwd,
-			env: options.env,
-			stdio: [pipe, pipe, pipe, "pipe", "pipe", ...(describe.measure ? ["pipe" as const] : [])],
-		});
+		let sending = sockets?.[0];
+		const closeSender = () => {
+			if (sending === undefined) return;
+			closeSync(sending);
+			sending = undefined;
+		};
+		let child: ReturnType<typeof spawn>;
+		try {
+			child = spawn(launch[0], [...launch.slice(1), ...command], {
+				cwd,
+				env: options.env,
+				stdio: [
+					pipe,
+					pipe,
+					pipe,
+					"pipe",
+					"pipe",
+					...(describe.measure || sockets ? [sockets ? ("ignore" as const) : ("pipe" as const)] : []),
+					...(sockets ? [sockets[1]] : []),
+				],
+			});
+		} catch (error) {
+			closeSender();
+			own?.close();
+			throw error;
+		} finally {
+			if (sockets) closeSync(sockets[1]);
+		}
 		options.spawned?.(child as ChildProcessWithoutNullStreams);
 		const report = child.stdio[3] as Readable;
 		const admission = (child.stdio as unknown as (Writable | null)[])[4]!;
@@ -439,6 +522,7 @@ function contain(
 			if (!admitted) {
 				// The shell reads end-of-file and never starts the command.
 				admission.destroy();
+				closeSender();
 				if (group === undefined) describe.abandon();
 				return;
 			}
@@ -469,7 +553,13 @@ function contain(
 		// (systemd 254 passes the PID alone); if the cgroup ever starts, its shell finds the
 		// admission closed and exits. So the run settles without the launcher, unwatched.
 		const deadline = setTimeout(() => {
-			if (group !== undefined) return;
+			if (group !== undefined) {
+				if (sockets && !admitted && !interrupted) {
+					refuse(new Error(`the scope did not take its report locks within ${START_LIMIT / 1000} seconds`));
+					kill(group);
+				}
+				return;
+			}
 			abandoned = true;
 			admission.destroy();
 			if (!interrupted) describe.abandon();
@@ -486,6 +576,7 @@ function contain(
 		}, START_LIMIT);
 		const cleanup = () => {
 			clearTimeout(deadline);
+			closeSender();
 			unfollow();
 			own?.close();
 		};
@@ -495,20 +586,46 @@ function contain(
 		});
 		let text = "";
 		report.setEncoding("utf8");
-		report.on("data", (data: string) => {
-			text += data;
-			if (group !== undefined || !text.endsWith("\n")) return;
-			const path = text.slice(0, -1);
-			// A unique name can never name a later cgroup, so this path stays this run's.
-			if (!path.startsWith("/") || path.includes("\n") || !owns(path)) {
-				failure = new Error(`${describe.unsupported}: the command ran outside its cgroup (${path})`);
-				admission.destroy();
-				return;
-			}
-			group = join("/sys/fs/cgroup", path);
-			if (interrupted) return;
+		const admit = () => {
+			if (interrupted || failure || admitted) return;
 			admitted = true;
 			admission.end("admitted\n");
+		};
+		const refuse = (error: Error) => {
+			failure = error;
+			closeSender();
+			admission.destroy();
+		};
+		report.on("data", (data: string) => {
+			text += data;
+			const end = text.indexOf("\n");
+			if (end === -1 || admitted || failure) return;
+			if (group === undefined) {
+				const path = text.slice(0, end);
+				text = text.slice(end + 1);
+				// A unique name can never name a later cgroup, so this path stays this run's.
+				if (!path.startsWith("/") || !owns(path)) {
+					refuse(new Error(`${describe.unsupported}: the command ran outside its cgroup (${path})`));
+					return;
+				}
+				group = join("/sys/fs/cgroup", path);
+				if (interrupted) return;
+				if (sending === undefined) {
+					admit();
+					return;
+				}
+				try {
+					sendReportLocks(sending, options.reports!);
+				} catch (error) {
+					refuse(error as Error);
+					return;
+				}
+			}
+			if (text === "locked\n") admit();
+		});
+		report.once("end", () => {
+			if (sockets && !admitted && !interrupted && !failure)
+				refuse(new Error("the scope did not take its report locks before admission"));
 		});
 
 		child.once("error", (error) => {
@@ -532,6 +649,7 @@ function contain(
 				process.stderr.write(`quest: cannot read the CPU ${describe.name} used: ${error}\n`);
 			}
 			hold?.destroy();
+			closeSender();
 			try {
 				// Descendants that outlive the command are orphans of this run: stop them.
 				if (group) {
