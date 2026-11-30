@@ -138,7 +138,7 @@ const handshake = (hold: boolean, keeper: string[], reports: number) =>
 	(hold && !keeper.length ? HOLD : "") +
 	'printf "%s\\n" "$path" >&3; ' +
 	(keeper.length
-		? `(exec ${keeper.map((_, index) => `"$${index + 1}"`).join(" ")} ${reports} </dev/null >&3 3>&- 4<&- 5<&-) & ` +
+		? `( (exec ${keeper.map((_, index) => `"$${index + 1}"`).join(" ")} ${reports} </dev/null >&3 3>&- 4<&- 5<&-) & ); ` +
 			`exec 3>&- 6<&-; shift ${keeper.length}; `
 		: "") +
 	"read -r admitted <&4 || exit 125; " +
@@ -147,7 +147,8 @@ const handshake = (hold: boolean, keeper: string[], reports: number) =>
 /**
  * Keeps the scope's cgroup until the supervisor has read what it used: systemd removes an empty scope's cgroup as
  * the command exits, sometimes before the supervisor sees the exit. A process that reads descriptor 5 until the
- * supervisor closes it, or dies, stays in the cgroup; double-forked, it is no child the command could wait for.
+ * supervisor closes it, or dies, stays in the cgroup. Both holders double-fork so the command cannot wait for them
+ * as its children after exec.
  */
 const HOLD = "( (read -r _ <&5) 3>&- 4<&- </dev/null >/dev/null 2>&1 & ); ";
 
