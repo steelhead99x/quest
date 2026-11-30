@@ -781,8 +781,15 @@ test("report locks detect a local-only option on the open file's mount", () => {
 		`1 0 8:1 / / rw - ext4 /dev/test rw\n18 1 0:21 / /checkout\\040copy rw - nfs host:/export rw,${options}\n`;
 	for (const option of ["nobrl", "nolock", "local_lock=all", "local_lock=flock"])
 		expect(localLockOption(info, mount(option))).toBe(option);
-	for (const option of ["hard", "local_lock=none", "local_lock=posix"])
+	for (const option of [
+		"hard",
+		"local_lock=none",
+		"local_lock=posix",
+		"nolock,local_lock=none",
+		"nolock,local_lock=posix",
+	])
 		expect(localLockOption(info, mount(option))).toBeNull();
+	expect(localLockOption(info, mount("nolock,local_lock=flock"))).toBe("local_lock=flock");
 	expect(() => localLockOption(info, mount("hard").replace("18 1", "19 1"))).toThrow("cannot identify the mount");
 });
 
