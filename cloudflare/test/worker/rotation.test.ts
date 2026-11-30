@@ -145,22 +145,27 @@ type Stub = DurableObjectStub & { rotate(s: Session): Promise<unknown>; end(s: S
 const ns = (env as unknown as { ROTATIONS: DurableObjectNamespace }).ROTATIONS;
 
 describe("the real Durable Object", () => {
-	test("serves a kept rotation of this session, and its alarm sweeps it once past", async () => {
-		const stub = ns.get(ns.idFromName(old.sid)) as Stub;
-		// The object reads the real clock and keeps its state in memory, so the test waits for real time.
-		// The deadline is set once the crypto is done, with room for a loaded machine to serve the
-		// rotation before it, and the test then sleeps until that exact deadline has passed.
+	async function seed(label: string, until: number): Promise<Stub> {
+		const stub = ns.get(ns.idFromName(`${old.sid}:${label}`)) as Stub;
 		const name = await rotationName(old.refresh);
 		const sealed = await seal(env.AUTH_SECRET, "rotation", next);
-		const until = Date.now() + 1500;
 		const state: State = { ended: null, rotations: { [name]: { sealed, until } } };
 		await runInDurableObject(stub, async (_, ctx) => {
 			await ctx.storage.put("state", state);
 		});
+		return stub;
+	}
+
+	test("serves a kept rotation from storage", async () => {
+		const stub = await seed("kept", Date.now() + KEEP);
 		expect(await stub.rotate(old)).toEqual({ kind: "fresh", session: next, changed: true });
-		await new Promise((r) => setTimeout(r, Math.max(0, until - Date.now()) + 50));
+	});
+
+	test("an alarm sweeps an expired rotation from storage", async () => {
+		const stub = await seed("expired", 0);
 		await runInDurableObject(stub, async (_, ctx) => {
-			await ctx.storage.setAlarm(Date.now());
+			// The test runner fires this alarm explicitly. Give the scheduler no chance to run it first.
+			await ctx.storage.setAlarm(Date.now() + KEEP);
 		});
 		expect(await runDurableObjectAlarm(stub)).toBe(true);
 		await runInDurableObject(stub, async (_, ctx) => {
