@@ -13,6 +13,7 @@ import { localLockOption, tryLock } from "../src/cli/file-lock";
 import { main } from "../src/cli/main";
 import { REFERENCE_LINE } from "../src/core";
 import { type RunOptions, manifestProblems, nativeOs, run } from "../src/cli/run";
+import { members, questScope, systemdScopes } from "../src/cli/supervise";
 import { initRepository, tempDir } from "./fixture";
 
 // Report claims do not depend on the filesystem supporting hard links.
@@ -814,7 +815,7 @@ test.runIf(posix)("a run refuses a report path another process claims, until tha
 	const other = await holder(join(claims, createHash("sha256").update("unit.xml").digest("hex").slice(0, 32)));
 	const refused = join(tempDir(), "refused");
 	await expect(runIn(dir, { all: true, report: refused })).rejects.toThrow(
-		"another quest run in this checkout or its surviving task gate holds the report claim for Unit.xml; wait for it " +
+		"another quest run in this checkout or its surviving task gate or scope holds the report claim for Unit.xml; wait for it " +
 			"to finish, or stop the processes holding ",
 	);
 	// A refused run creates no --report directory, so the same one can be named again.
@@ -853,3 +854,97 @@ test.runIf(posix)("a task an earlier run started keeps its reports claimed after
 	expect(retry.code, retry.stderr).toBe(0);
 	expect(readFileSync(join(dir, "unit.xml"), "utf8")).toBe("b\n");
 });
+
+test.runIf(process.platform === "linux").each([false, true])(
+	"a scope keeps both report locks after run and gate die (graceful shutdown: %s)",
+	async (terminate) => {
+		const dir = repository({
+			"quest.toml": task("unit", "exec bash task.sh", 'junit = "unit.xml"\nmetrics = "metrics.json"'),
+			"task.sh": `set -eu
+if [ "\${PROBE:-}" = first ]; then
+  test ! -e "/proc/$$/fd/6"
+  exec 6>/dev/null
+  exec 7<>release
+  trap 'echo draining > unit.xml; read -r _ <&7; exit 0' TERM
+  echo original > unit.xml
+  echo '{}' > metrics.json
+  echo "$$" > task.pid
+  read -r _ <&7
+else
+  echo retry > unit.xml
+  echo '{}' > metrics.json
+fi
+`,
+		});
+		const release = join(dir, "release");
+		execFileSync("mkfifo", [release]);
+		const cli = [`--config=${config}`, entry, "run", "--all"];
+		const env = {
+			...process.env,
+			QUEST_GATE_ADMITTED: "",
+			PATH: `${realQuest()}:${process.env.PATH}`,
+			PROBE: "first",
+		};
+		const launch = spawn(process.execPath, cli, { cwd: dir, env, stdio: ["ignore", "pipe", "pipe"] });
+		let stderr = "";
+		launch.stderr.on("data", (data) => (stderr += data));
+		let unit: string | undefined;
+		try {
+			const pid = await vi.waitFor(
+				() => {
+					expect(launch.exitCode, stderr).toBeNull();
+					const taskPid = Number(readFileSync(join(dir, "task.pid"), "utf8"));
+					expect(taskPid).toBeGreaterThan(0);
+					return taskPid;
+				},
+				{ timeout: 30_000, interval: 25 },
+			);
+			const scope = questScope(`/proc/${pid}/cgroup`);
+			unit = scope?.unit;
+			expect(unit).toMatch(/^quest-gate-/);
+			// The task must be able to wait for all its children without waiting for the keeper.
+			const parents = execFileSync("ps", ["-e", "-o", "ppid="], { encoding: "utf8" }).trim().split(/\s+/);
+			expect(parents).not.toContain(String(pid));
+			const gate = Number(execFileSync("ps", ["-o", "pid=", "--ppid", String(launch.pid)], { encoding: "utf8" }));
+			expect(gate).toBeGreaterThan(0);
+			await kill(launch);
+			process.kill(gate, "SIGKILL");
+			await vi.waitFor(() => {
+				const path = `/proc/${gate}/stat`;
+				if (!existsSync(path)) return;
+				const stat = readFileSync(path, "utf8");
+				expect(stat.slice(stat.lastIndexOf(")") + 2)).toMatch(/^Z /);
+			});
+			if (terminate) {
+				const pids = members(scope!.group);
+				expect(pids).toContain(pid);
+				for (const member of pids) {
+					try {
+						process.kill(member, "SIGTERM");
+					} catch (error) {
+						if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+					}
+				}
+				await vi.waitFor(() => expect(readFileSync(join(dir, "unit.xml"), "utf8")).toBe("draining\n"), {
+					timeout: 10_000,
+				});
+			}
+			// Test each descriptor separately: a retry fails at its first blocked report.
+			for (const path of ["unit.xml", "metrics.json"]) {
+				const key = createHash("sha256").update(path).digest("hex").slice(0, 32);
+				const lock = tryLock(join(dir, ".git", "quest-run-reports", key));
+				lock?.release();
+				expect(lock, path).toBeNull();
+			}
+			await expect(runIn(dir, { all: true })).rejects.toThrow("holds the report claim");
+			expect(readFileSync(join(dir, "unit.xml"), "utf8")).toBe(terminate ? "draining\n" : "original\n");
+			await writeFile(release, "finish\n");
+			await vi.waitFor(() => expect(systemdScopes.live(unit!)).toBe(false), { timeout: 10_000 });
+			expect((await runIn(dir, { all: true }, { PROBE: "retry" })).code).toBe(0);
+			expect(readFileSync(join(dir, "unit.xml"), "utf8")).toBe("retry\n");
+		} finally {
+			if (launch.exitCode === null && launch.signalCode === null) await kill(launch);
+			if (unit !== undefined) await systemdScopes.stop(unit);
+		}
+	},
+);

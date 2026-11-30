@@ -29,6 +29,7 @@ import { type Cancellation, cancelled, follow, forwards, GROUP, interrupts, rece
 import { stubbed } from "./job";
 import { argvName } from "../core";
 import { runs } from "./program";
+import { REPORT_LOCK_COUNT, reportLockCount } from "./report-locks";
 import { envSessions, logWait } from "./waits";
 import { cgroupUsage, measuredRun, questScope, scopeGroup, startTime, systemdScopes } from "./supervise";
 
@@ -944,7 +945,7 @@ export const inside: Owner = plain(true);
  * `enclosing`, so the enclosing scope keeps its own weight for the session's other work, its
  * owner's kill stops the gate's scope too, and the gate forwards that owner's signals to it.
  */
-function background(unit: string, enclosing: string | null): Measuring {
+function background(unit: string, enclosing: string | null, reports?: number[]): Measuring {
 	let used: number | null = null;
 	const run: Owner = async (command, env, cancel) => {
 		const { status, cpu } = await measuredRun(unit, process.cwd(), command, {
@@ -952,6 +953,7 @@ function background(unit: string, enclosing: string | null): Measuring {
 			cancel,
 			within: enclosing,
 			slice: BACKGROUND_SLICE,
+			reports,
 		});
 		used = cpu === null ? null : Math.round(cpu / 1000);
 		return status;
@@ -1061,17 +1063,21 @@ const TOKEN = 3;
  * like macOS, without a systemd user manager. Windows owns them through a Job Object. A systemd
  * scope also lets the gate measure its command's CPU use (see `measure`), so `unit` names it.
  */
-export function owner(env = process.env, cgroup = "/proc/self/cgroup"): { run: Owner | Measuring; unit?: string } {
+export function owner(
+	env = process.env,
+	cgroup = "/proc/self/cgroup",
+	reports?: number[],
+): { run: Owner | Measuring; unit?: string } {
 	// A Quest scope around this process holds the command too, since it shares the cgroup or an ancestor.
 	const enclosing = process.platform === "linux" ? questScope(cgroup) : undefined;
 	if (env[ADMITTED] === "1") return { run: env[GROUP] === "1" || enclosing ? inside : direct };
 	if (process.platform === "win32") return { run: job };
 	const unit = `quest-gate-${randomUUID()}.scope`;
-	if (enclosing) return { run: bound(unit, enclosing.unit), unit };
+	if (enclosing) return { run: background(unit, enclosing.unit, reports), unit };
 	if (process.platform !== "linux") return { run: group };
 	try {
 		systemdScopes.check();
-		return { run: scope(unit), unit };
+		return { run: background(unit, null, reports), unit };
 	} catch {
 		return { run: group };
 	}
@@ -1231,7 +1237,10 @@ async function gated(
 	cancel: ReturnType<typeof interrupts>,
 	observed: Observed,
 ): Promise<number> {
-	const { run, unit } = owner();
+	const inherited = process.platform === "linux" ? process.env[REPORT_LOCK_COUNT] : undefined;
+	const reports =
+		inherited === undefined ? undefined : Array.from({ length: reportLockCount(inherited) }, (_, i) => i + 3);
+	const { run, unit } = owner(process.env, undefined, reports);
 	let admitted: { host: Host; id: string } | undefined;
 	// A nested invocation executes inside the already admitted command.
 	if (outermost) {
@@ -1267,6 +1276,7 @@ async function gated(
 				)
 			: undefined;
 	const env: NodeJS.ProcessEnv = { ...process.env, [ADMITTED]: "1" };
+	delete env[REPORT_LOCK_COUNT];
 	// mbx otherwise takes its configured priority, which agents' hosts may lower.
 	if (process.env[PRIORITY] === "1") env.MBX_SCHEDULER_PRIORITY ??= "normal";
 	observed.unit = unit;

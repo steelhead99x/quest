@@ -1636,9 +1636,7 @@ publish.
 
 A run executes only this host's tasks: `--os` may name another operating
 system only with `--query`, which runs nothing and lists that system's tasks
-for a runner's matrix. Two runs in one checkout cannot share
-report paths: a second run that picks a task whose `junit` or `metrics` file
-the first is writing fails until the first ends.
+for a runner's matrix.
 
 Each task runs through [`quest gate`](#gate-cpu-heavy-commands), so independent
 tasks start together and wait only for the host's room. A task that sets
@@ -1663,8 +1661,9 @@ from an earlier run is deleted before the task starts, and two tasks may declare
 the same file, compared without case, only when one runs after the other.
 `quest.toml` must be a regular file, not a symlink. `--report <dir>` copies them to `<dir>/<task>/junit.xml`
 and `<dir>/<task>/metrics.json` for upload; `<dir>` must not exist yet.
-If an earlier run or its task gate still holds a claim on a report path, a
-retry that declares that path fails before starting tasks. On Linux, a run
+If an earlier run, its task gate, or the task's surviving systemd scope still
+holds a claim on a report path, a retry in the same checkout that declares that
+path fails before starting tasks. On Linux, a run
 refuses report claims stored on FUSE filesystems, where mounts such as SSHFS
 can lock independently. It also refuses NFS and SMB mounts configured to
 keep these locks local, because two clients could otherwise take the same claim.
