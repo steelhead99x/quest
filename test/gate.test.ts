@@ -924,6 +924,9 @@ test("Linux memory asks systemd for the background slice's cap while its cgroup 
 	// A slice that systemd is removing, its directory left without limit files, is as missing.
 	mkdirSync(join(manager, "background.slice"));
 	expect(memory(shown(8 * GiB))).toEqual({ total: 8 * GiB, available: 8 * GiB });
+	// The slice can disappear between reads, leaving only its unlimited memory.max readable.
+	writeFileSync(join(manager, "background.slice/memory.max"), "max\n");
+	expect(memory(shown("infinity", 3 * GiB))).toEqual({ total: 3 * GiB, available: 3 * GiB });
 	rmSync(join(manager, "background.slice"), { recursive: true });
 	// The slice's ancestors still bound it, though its own cgroup is missing.
 	writeFileSync(join(manager, "memory.max"), String(16 * GiB));
