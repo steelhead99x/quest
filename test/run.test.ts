@@ -82,12 +82,12 @@ function stubs(): { bin: string; log: string } {
 const entry = fileURLToPath(new URL("../src/cli/bin.ts", import.meta.url));
 const config = fileURLToPath(new URL("../bunfig.toml", import.meta.url));
 
-/** A PATH directory whose `quest` runs this checkout's CLI, for the real gate. */
-function realQuest(): string {
+/** A PATH directory whose `quest` runs the given entry point. */
+function realQuest(script = entry): string {
 	const bin = tempDir();
 	writeFileSync(
 		join(bin, "quest"),
-		`#!/bin/sh\nexec ${quote(process.execPath)} --config=${quote(config)} ${quote(entry)} "$@"\n`,
+		`#!/bin/sh\nexec ${quote(process.execPath)} --config=${quote(config)} ${quote(script)} "$@"\n`,
 		{ mode: 0o755 },
 	);
 	return bin;
@@ -879,10 +879,11 @@ fi
 		const release = join(dir, "release");
 		execFileSync("mkfifo", [release]);
 		const cli = [`--config=${config}`, entry, "run", "--all"];
+		const isolatedGate = fileURLToPath(new URL("./fixtures/report-scope-gate.ts", import.meta.url));
 		const env = {
 			...process.env,
 			QUEST_GATE_ADMITTED: "",
-			PATH: `${realQuest()}:${process.env.PATH}`,
+			PATH: `${realQuest(isolatedGate)}:${process.env.PATH}`,
 			PROBE: "first",
 		};
 		const launch = spawn(process.execPath, cli, { cwd: dir, env, stdio: ["ignore", "pipe", "pipe"] });
@@ -893,7 +894,9 @@ fi
 			const pid = await vi.waitFor(
 				() => {
 					expect(launch.exitCode, stderr).toBeNull();
-					const taskPid = Number(readFileSync(join(dir, "task.pid"), "utf8"));
+					const pidFile = join(dir, "task.pid");
+					expect(existsSync(pidFile), stderr).toBe(true);
+					const taskPid = Number(readFileSync(pidFile, "utf8"));
 					expect(taskPid).toBeGreaterThan(0);
 					return taskPid;
 				},
