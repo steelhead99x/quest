@@ -393,6 +393,9 @@ export async function mergePinned(
 			});
 		} catch (error) {
 			if (!(error instanceof Withdrawn)) throw error;
+			// A merge with a lost response may have finished after the client's recovery read.
+			const pull = object(await (await github.request(path)).json());
+			if (pull.merged === true) return null;
 			return {
 				reason: "left_queue",
 				detail: `PR #${pick.number} left the queue while its merge waited to retry`,

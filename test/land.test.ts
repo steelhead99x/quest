@@ -3022,6 +3022,34 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 		expect(pull.merged).toBe(true);
 	});
 
+	test("a merge that completes between recovery reads is not reported as a withdrawal", async () => {
+		const { forge, pass, intercept } = setup();
+		const pull = forge.pull("Plain", { "plain.txt": "yes" });
+		await pass();
+		report(forge, 1, "SUCCESS");
+		let sends = 0;
+		let complete: (() => Promise<Response>) | undefined;
+		intercept.push((url, real) => {
+			if (url.endsWith("/pulls/1/merge")) {
+				sends++;
+				complete = real;
+				return Promise.resolve(Response.json({ message: "Server Error" }, { status: 502 }));
+			}
+			if (!url.endsWith("/pulls/1") || complete === undefined) return;
+			const pending = complete;
+			complete = undefined;
+			return real().then(async (stale) => {
+				expect((await pending()).ok).toBe(true);
+				delete pull.autoMerge;
+				return stale;
+			});
+		});
+		expect(await pass()).toEqual(["merged 1"]);
+		expect(sends).toBe(1);
+		expect(pull.merged).toBe(true);
+		expect(shown(forge)[1]).toBe("success Merged");
+	});
+
 	test("a pick re-armed during the backoff is another pick, and merges nothing more", async () => {
 		const context = setup();
 		const { forge, pass, hooks } = context;
